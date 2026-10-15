@@ -72,7 +72,7 @@ public class SupabaseStorageService {
         try {
             String url = supabaseUrl + "/storage/v1/object/" + bucketName + "/" + filePath;
             HttpHeaders headers = new HttpHeaders();
-            headers.set("Authorization", "Bearer " + serviceRoleKey);
+            headers.set("apikey", serviceRoleKey);
             HttpEntity<Void> entity = new HttpEntity<>(headers);
             restTemplate.exchange(url, HttpMethod.DELETE, entity, String.class);
         } catch (Exception ignored) {
