@@ -43,11 +43,17 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final RateLimiterService rateLimiterService;
     private final OwnerEmailRepository ownerEmailRepository;
+    private final SocialIdentityVerifier socialIdentityVerifier;
 
-    public AuthService(UserRepository userRepository, KycVerificationRepository kycVerificationRepository,
-                       OtpService otpService, JwtTokenProvider tokenProvider,
-                       JwtProperties jwtProperties, PasswordEncoder passwordEncoder,
-                       RateLimiterService rateLimiterService, OwnerEmailRepository ownerEmailRepository) {
+    public AuthService(UserRepository userRepository,
+                       KycVerificationRepository kycVerificationRepository,
+                       OtpService otpService,
+                       JwtTokenProvider tokenProvider,
+                       JwtProperties jwtProperties,
+                       PasswordEncoder passwordEncoder,
+                       RateLimiterService rateLimiterService,
+                       OwnerEmailRepository ownerEmailRepository,
+                       SocialIdentityVerifier socialIdentityVerifier) {
         this.userRepository = userRepository;
         this.kycVerificationRepository = kycVerificationRepository;
         this.otpService = otpService;
@@ -56,10 +62,11 @@ public class AuthService {
         this.passwordEncoder = passwordEncoder;
         this.rateLimiterService = rateLimiterService;
         this.ownerEmailRepository = ownerEmailRepository;
+        this.socialIdentityVerifier = socialIdentityVerifier;
     }
 
     public void sendOtp(OtpSendRequest req, String clientIp) {
-        // Rate limiting: 3 per 10 min (600s) per phone AND per IP
+        // Rate limiting: 3 per 10 min (600s) per phone AND per IP.
         if (!rateLimiterService.isAllowed("otp:ip:" + clientIp, 3, 600)) {
             throw new RateLimitExceededException("Too many requests from this IP. Please try again later.");
         }
@@ -78,7 +85,6 @@ public class AuthService {
         }
 
         boolean isNew = !userRepository.existsByPhone(req.phone());
-
         User user = userRepository.findByPhone(req.phone()).orElseGet(() -> {
             User newUser = new User();
             newUser.setPhone(req.phone());
@@ -103,7 +109,6 @@ public class AuthService {
         if (!passwordEncoder.matches(req.password(), user.getPasswordHash())) {
             throw new BadCredentialsException("Invalid email or password");
         }
-
         if (!Boolean.TRUE.equals(user.getIsActive())) {
             throw new DisabledException("Account is disabled");
         }
@@ -112,10 +117,8 @@ public class AuthService {
     }
 
     /**
-     * Passwordless login for fleet owners. The email MUST exist in the
-     * developer-managed owner_emails registry (only the developer can add
-     * entries there). Registered owners authenticate with just their email;
-     * everyone else gets the same rejection as a wrong password.
+     * Passwordless login for fleet owners. The email must exist in the
+     * developer-managed owner_emails registry.
      */
     public AuthResponse ownerLogin(OwnerLoginRequest req) {
         String email = req.email().trim().toLowerCase();
@@ -126,7 +129,6 @@ public class AuthService {
                         "This email is not a registered fleet owner. Use email and password login."));
 
         User user = userRepository.findByEmail(email).orElseGet(() -> {
-            // First login of a registered owner: provision the account automatically.
             User newUser = new User();
             newUser.setEmail(email);
             newUser.setFullName(ownerEntry.getDisplayName() != null && !ownerEntry.getDisplayName().isBlank()
@@ -177,7 +179,6 @@ public class AuthService {
             kyc.setLicenseStatus(LicenseStatus.PENDING);
             kyc.setAadhaarKycStatus(AadhaarKycStatus.PENDING);
             kycVerificationRepository.save(kyc);
-            
             savedUser.setKycVerification(kyc);
         }
 
@@ -185,7 +186,14 @@ public class AuthService {
     }
 
     public AuthResponse socialLogin(SocialLoginRequest req) {
-        String email = req.email().trim().toLowerCase();
+        // Identity must be verified server-side with the provider token.
+        // Never trust client-submitted email/name/avatar to establish identity.
+        SocialIdentityVerifier.SocialUser identity =
+                socialIdentityVerifier.verify(req.provider(), req.providerToken());
+        String email = identity.email().trim().toLowerCase();
+        String fullName = StringUtils.hasText(identity.fullName()) ? identity.fullName().trim() : null;
+        String avatarUrl = identity.avatarUrl();
+
         Optional<User> existingUserOpt = userRepository.findByEmail(email);
 
         if (existingUserOpt.isPresent()) {
@@ -193,48 +201,50 @@ public class AuthService {
             if (!Boolean.TRUE.equals(user.getIsActive())) {
                 throw new DisabledException("Account is disabled");
             }
+
             boolean updated = false;
-            // Store or update avatarUrl in database
-            if (req.avatarUrl() != null && !req.avatarUrl().isBlank() && 
-                (user.getAvatarUrl() == null || user.getAvatarUrl().isBlank())) {
-                user.setAvatarUrl(req.avatarUrl().trim());
+            if (StringUtils.hasText(avatarUrl)
+                    && (user.getAvatarUrl() == null || user.getAvatarUrl().isBlank())) {
+                user.setAvatarUrl(avatarUrl.trim());
                 updated = true;
             }
-            if ((user.getFullName() == null || user.getFullName().isBlank()) && 
-                req.fullName() != null && !req.fullName().isBlank()) {
-                user.setFullName(req.fullName().trim());
+            if ((user.getFullName() == null || user.getFullName().isBlank())
+                    && StringUtils.hasText(fullName)) {
+                user.setFullName(fullName);
                 updated = true;
             }
             if (updated) {
                 user = userRepository.save(user);
             }
             return buildAuthResponse(user, false);
-        } else {
-            // New user registration via Google/GitHub
-            User newUser = new User();
-            newUser.setEmail(email);
-            newUser.setFullName(req.fullName() != null && !req.fullName().isBlank() ? req.fullName().trim() : email.split("@")[0]);
-            newUser.setAvatarUrl(req.avatarUrl() != null && !req.avatarUrl().isBlank() ? req.avatarUrl().trim() : null);
-            
-            if (req.phone() != null && !req.phone().isBlank() && !userRepository.existsByPhone(req.phone().trim())) {
-                newUser.setPhone(req.phone().trim());
-            }
-
-            newUser.setRoles(new HashSet<>(Collections.singletonList(Role.ROLE_RIDER)));
-            newUser.setIsActive(true);
-            User savedUser = userRepository.save(newUser);
-
-            // Seed default approved KYC for verified social login
-            KycVerification kyc = new KycVerification();
-            kyc.setUser(savedUser);
-            kyc.setLicenseStatus(LicenseStatus.APPROVED);
-            kyc.setAadhaarKycStatus(AadhaarKycStatus.VERIFIED);
-            kyc.setZeroDepositEligible(true);
-            kycVerificationRepository.save(kyc);
-            savedUser.setKycVerification(kyc);
-
-            return buildAuthResponse(savedUser, true);
         }
+
+        // New user registration via verified Google/GitHub identity.
+        User newUser = new User();
+        newUser.setEmail(email);
+        newUser.setFullName(StringUtils.hasText(fullName) ? fullName : email.split("@")[0]);
+        newUser.setAvatarUrl(StringUtils.hasText(avatarUrl) ? avatarUrl.trim() : null);
+
+        if (req.phone() != null && !req.phone().isBlank()
+                && !userRepository.existsByPhone(req.phone().trim())) {
+            newUser.setPhone(req.phone().trim());
+        }
+
+        newUser.setRoles(new HashSet<>(Collections.singletonList(Role.ROLE_RIDER)));
+        newUser.setIsActive(true);
+        User savedUser = userRepository.save(newUser);
+
+        // A social provider verifies identity, not driving licence or Aadhaar.
+        // Keep KYC pending and do not grant zero-deposit eligibility automatically.
+        KycVerification kyc = new KycVerification();
+        kyc.setUser(savedUser);
+        kyc.setLicenseStatus(LicenseStatus.PENDING);
+        kyc.setAadhaarKycStatus(AadhaarKycStatus.PENDING);
+        kyc.setZeroDepositEligible(false);
+        kycVerificationRepository.save(kyc);
+        savedUser.setKycVerification(kyc);
+
+        return buildAuthResponse(savedUser, true);
     }
 
     public AuthResponse refreshToken(RefreshTokenRequest req) {
@@ -254,8 +264,7 @@ public class AuthService {
     }
 
     private AuthResponse buildAuthResponse(User user, boolean isNewUser) {
-        // Auto-promote registered fleet owners: the developer maintains the
-        // owner_emails registry; when that email signs in it gets ROLE_OWNER.
+        // Auto-promote registered fleet owners from the developer-managed registry.
         if (StringUtils.hasText(user.getEmail())
                 && user.getRoles() != null
                 && !user.getRoles().contains(Role.ROLE_OWNER)
@@ -267,12 +276,12 @@ public class AuthService {
 
         String accessToken = tokenProvider.generateAccessToken(user);
         String refreshToken = tokenProvider.generateRefreshToken(user);
-        
+
         boolean kycVerified = false;
         if (user.getKycVerification() != null) {
             KycVerification kyc = user.getKycVerification();
-            kycVerified = (kyc.getLicenseStatus() == LicenseStatus.APPROVED && 
-                           kyc.getAadhaarKycStatus() == AadhaarKycStatus.VERIFIED);
+            kycVerified = kyc.getLicenseStatus() == LicenseStatus.APPROVED
+                    && kyc.getAadhaarKycStatus() == AadhaarKycStatus.VERIFIED;
         }
 
         Set<String> rolesStr = user.getRoles().stream()
@@ -289,6 +298,12 @@ public class AuthService {
                 kycVerified
         );
 
-        return new AuthResponse(accessToken, refreshToken, jwtProperties.getAccessTokenExpiry(), summary, isNewUser);
+        return new AuthResponse(
+                accessToken,
+                refreshToken,
+                jwtProperties.getAccessTokenExpiry(),
+                summary,
+                isNewUser
+        );
     }
 }
