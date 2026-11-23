@@ -13,6 +13,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 import java.util.Map;
@@ -22,13 +23,14 @@ import java.util.UUID;
  * Owner & Developer portal APIs.
  *
  * DEVELOPER endpoints (/owner/emails) — only ROLE_DEVELOPER.
- * OWNER endpoints (/owner/**)          — only ROLE_OWNER (or developer).
+ * OWNER endpoints (/owner/**)          — any authenticated user; every query
+ * and mutation is scoped to the caller's email inside OwnerService.
  */
 @RestController
 @RequestMapping("/api/v1/owner")
 @Tag(name = "Owner Portal", description = "Fleet owner management, unavailability windows and Excel export")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('OWNER','DEVELOPER','ADMIN')")
+@PreAuthorize("isAuthenticated()")
 public class OwnerController {
 
     private final OwnerService ownerService;
@@ -66,6 +68,16 @@ public class OwnerController {
     @GetMapping("/my-vehicles")
     public ResponseEntity<List<OwnerVehicleResponse>> getMyVehicles(@AuthenticationPrincipal UserPrincipal principal) {
         return ResponseEntity.ok(ownerService.getMyVehicles(principal.getUsername()));
+    }
+
+    /** List a new vehicle: JSON "vehicle" part + required "image" part (JPEG/PNG/WEBP, max 5 MB). */
+    @PostMapping(value = "/vehicles", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<OwnerVehicleResponse> addVehicle(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestPart("vehicle") NewVehicleRequest req,
+            @RequestPart("image") MultipartFile image) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ownerService.addVehicle(principal.getUsername(), req, image));
     }
 
     @PatchMapping("/vehicles/{id}/availability")
