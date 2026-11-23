@@ -19,6 +19,7 @@ public interface VehicleRepository extends JpaRepository<Vehicle, UUID>, JpaSpec
     List<Vehicle> findByCategory(VehicleCategory category);
     List<Vehicle> findByTypeAndIsAvailableTrue(VehicleType type);
     List<Vehicle> findByBrandIdAndIsAvailableTrue(String brandId);
+    List<Vehicle> findByOwnerEmailIgnoreCase(String ownerEmail);
 
     @Query("SELECT v FROM Vehicle v WHERE v.isAvailable = true AND (LOWER(v.model) LIKE LOWER(CONCAT('%', :search, '%')) OR LOWER(v.brand.name) LIKE LOWER(CONCAT('%', :search, '%')))")
     List<Vehicle> searchAvailableVehicles(@Param("search") String search);
