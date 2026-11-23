@@ -22,5 +22,8 @@ public record VehicleResponse(
         Integer stockCount,
         String location,
         Boolean bookable,
-        List<ColorSwatch> colors
+        List<ColorSwatch> colors,
+        String description,
+        String fuelType,
+        String mileage
 ) {}
