@@ -25,5 +25,8 @@ public record VehicleDetailResponse(
         List<ColorSwatch> colors,
         String brandTagline,
         String brandColor,
-        String defaultCoupon
+        String defaultCoupon,
+        String description,
+        String fuelType,
+        String mileage
 ) {}
