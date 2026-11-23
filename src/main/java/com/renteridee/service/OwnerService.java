@@ -2,11 +2,15 @@ package com.renteridee.service;
 
 import com.renteridee.dto.owner.*;
 import com.renteridee.entity.Booking;
+import com.renteridee.entity.Brand;
 import com.renteridee.entity.OwnerEmail;
 import com.renteridee.entity.PaymentTransaction;
 import com.renteridee.entity.Vehicle;
 import com.renteridee.entity.VehicleBlackout;
+import com.renteridee.enums.VehicleCategory;
+import com.renteridee.enums.VehicleType;
 import com.renteridee.exception.DuplicateResourceException;
+import com.renteridee.exception.FileValidationException;
 import com.renteridee.exception.ResourceNotFoundException;
 import com.renteridee.repository.*;
 import lombok.RequiredArgsConstructor;
@@ -16,13 +20,18 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -32,9 +41,11 @@ import java.util.stream.Collectors;
 /**
  * Fleet-owner portal business logic.
  *
- * ROLE_DEVELOPER manages the owner_emails registry; ROLE_OWNER users manage
- * their own vehicles: availability / stock, unavailability windows, bookings
+ * Any authenticated user manages their own vehicles (scoped by ownerEmail):
+ * listing new vehicles, availability / stock, unavailability windows, bookings
  * and the one-click Excel (.xlsx) download of all their reservations.
+ * ROLE_DEVELOPER still manages the legacy owner_emails registry and sees
+ * every vehicle.
  */
 @Slf4j
 @Service
@@ -42,12 +53,17 @@ import java.util.stream.Collectors;
 public class OwnerService {
 
     private static final DateTimeFormatter EXCEL_TS = DateTimeFormatter.ofPattern("dd-MMM-yyyy hh:mm a");
+    private static final long MAX_IMAGE_BYTES = 5L * 1024 * 1024;
+    /** Matches spring.jpa.properties.hibernate.jdbc.time_zone — LocalDateTime columns are IST wall-clock. */
+    private static final ZoneId APP_ZONE = ZoneId.of("Asia/Kolkata");
 
     private final OwnerEmailRepository ownerEmailRepository;
     private final VehicleRepository vehicleRepository;
     private final VehicleBlackoutRepository blackoutRepository;
     private final BookingRepository bookingRepository;
     private final PaymentTransactionRepository paymentTransactionRepository;
+    private final BrandRepository brandRepository;
+    private final SupabaseStorageService supabaseStorageService;
 
     // ------------------------------------------------------------------
     // Developer: owner email registry
@@ -90,10 +106,140 @@ public class OwnerService {
 
     @Transactional(readOnly = true)
     public List<OwnerVehicleResponse> getMyVehicles(String ownerEmail) {
-        return vehicleRepository.findAll().stream()
-                .filter(v -> isOwnedBy(v, ownerEmail))
+        return findOwnedVehicles(ownerEmail).stream()
                 .map(this::toVehicleResponse)
                 .toList();
+    }
+
+    /**
+     * List a new vehicle for the authenticated caller. The owner email always
+     * comes from the JWT principal — never from the request payload. The image
+     * is validated server-side and stored under a generated key (the original
+     * upload filename is never trusted).
+     */
+    @Transactional
+    public OwnerVehicleResponse addVehicle(String ownerEmail, NewVehicleRequest req, MultipartFile image) {
+        if (ownerEmail == null || ownerEmail.isBlank()) {
+            throw new AccessDeniedException("You must be signed in to list a vehicle.");
+        }
+        if (req.model() == null || req.model().isBlank()) {
+            throw new IllegalArgumentException("Vehicle name is required.");
+        }
+        if (req.brandName() == null || req.brandName().isBlank()) {
+            throw new IllegalArgumentException("Brand is required.");
+        }
+        if (req.location() == null || req.location().isBlank()) {
+            throw new IllegalArgumentException("Location is required.");
+        }
+        if (req.pricePerDay() == null || req.pricePerDay().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Price per day must be greater than 0.");
+        }
+        if (req.pricePerHour() != null && req.pricePerHour().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Price per hour must be greater than 0.");
+        }
+        validateVehicleImage(image);
+
+        VehicleType type = parseVehicleType(req.type());
+        VehicleCategory category = parseVehicleCategory(req.category());
+        NewVehicleRequest.Specs specs = req.specs() != null ? req.specs() : new NewVehicleRequest.Specs(null, null, null, null, null);
+        Integer seats = parseSeats(specs.seats());
+        Brand brand = resolveOrCreateBrand(req.brandName(), type);
+
+        String ext = switch (image.getContentType()) {
+            case "image/png" -> "png";
+            case "image/webp" -> "webp";
+            default -> "jpg";
+        };
+        String key = "vehicles/" + UUID.randomUUID() + "." + ext;
+        String imageUrl = supabaseStorageService.uploadFile(image, key);
+
+        Vehicle vehicle = Vehicle.builder()
+                .brand(brand)
+                .model(req.model().trim())
+                .type(type)
+                .category(category)
+                .engineCapacity(trimToNull(specs.engineCc()))
+                .transmission(trimToNull(specs.transmission()))
+                .seats(seats)
+                .description(trimToNull(req.description()))
+                .fuelType(trimToNull(specs.fuelType()))
+                .mileage(trimToNull(specs.mileage()))
+                .pricePerDay(req.pricePerDay())
+                .pricePerHour(req.pricePerHour())
+                .imageUrl(imageUrl)
+                .isAvailable(true)
+                .ownerEmail(ownerEmail.trim().toLowerCase(Locale.ROOT))
+                .stockCount(req.stockCount() != null ? Math.max(1, req.stockCount()) : 1)
+                .location(req.location().trim())
+                .build();
+        vehicle = vehicleRepository.save(vehicle);
+        log.info("Vehicle {} ({}) listed by {}", vehicle.getModel(), vehicle.getId(), ownerEmail);
+        return toVehicleResponse(vehicle);
+    }
+
+    private void validateVehicleImage(MultipartFile image) {
+        if (image == null || image.isEmpty()) {
+            throw new FileValidationException("Vehicle image is required.");
+        }
+        if (image.getSize() > MAX_IMAGE_BYTES) {
+            throw new FileValidationException("Image size exceeds 5MB");
+        }
+        String contentType = image.getContentType();
+        if (contentType == null || (!contentType.equals("image/jpeg") && !contentType.equals("image/png") && !contentType.equals("image/webp"))) {
+            throw new FileValidationException("Invalid image type. Only JPEG, PNG, and WEBP are allowed.");
+        }
+    }
+
+    private VehicleType parseVehicleType(String value) {
+        try {
+            return VehicleType.valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new IllegalArgumentException("type must be one of: " + Arrays.toString(VehicleType.values()));
+        }
+    }
+
+    private VehicleCategory parseVehicleCategory(String value) {
+        try {
+            return VehicleCategory.valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new IllegalArgumentException("category must be one of: " + Arrays.toString(VehicleCategory.values()));
+        }
+    }
+
+    private Integer parseSeats(String value) {
+        if (value == null || value.isBlank()) return null;
+        int seats;
+        try {
+            seats = Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("seats must be a whole number.");
+        }
+        if (seats < 1 || seats > 99) {
+            throw new IllegalArgumentException("seats must be between 1 and 99.");
+        }
+        return seats;
+    }
+
+    /** Match an existing brand case-insensitively, otherwise create it with a slug id. */
+    private Brand resolveOrCreateBrand(String brandName, VehicleType type) {
+        String name = brandName.trim();
+        return brandRepository.findByNameIgnoreCase(name).orElseGet(() -> {
+            String slug = name.toLowerCase(Locale.ROOT)
+                    .replaceAll("[^a-z0-9]+", "-")
+                    .replaceAll("(^-+|-+$)", "");
+            if (slug.isBlank()) slug = "brand";
+            if (slug.length() > 40) slug = slug.substring(0, 40);
+            String id = slug;
+            // Slug already taken by a differently-named brand — keep ids unique.
+            if (brandRepository.existsById(id)) {
+                id = slug + "-" + UUID.randomUUID().toString().substring(0, 8);
+            }
+            return brandRepository.save(Brand.builder().id(id).name(name).type(type).build());
+        });
+    }
+
+    private String trimToNull(String value) {
+        return value != null && !value.isBlank() ? value.trim() : null;
     }
 
     @Transactional
@@ -303,24 +449,47 @@ public class OwnerService {
     }
 
     private List<UUID> getOwnedVehicleIds(String ownerEmail) {
-        return vehicleRepository.findAll().stream()
-                .filter(v -> isOwnedBy(v, ownerEmail))
+        return findOwnedVehicles(ownerEmail).stream()
                 .map(Vehicle::getId)
                 .toList();
     }
 
+    /** Owner fleet scoped in SQL; the developer bypass still sees everything. */
+    private List<Vehicle> findOwnedVehicles(String ownerEmail) {
+        if (ownerEmail == null || ownerEmail.isBlank()) return List.of();
+        if ("developer@renteridee.in".equalsIgnoreCase(ownerEmail)) {
+            return vehicleRepository.findAll();
+        }
+        return vehicleRepository.findByOwnerEmailIgnoreCase(ownerEmail);
+    }
+
+    /**
+     * Accepts the raw datetime-local value (yyyy-MM-ddTHH:mm[:ss]) preferred by
+     * the frontend, legacy offset/Instant strings (e.g. toISOString() output,
+     * converted to IST wall-clock to match the LocalDateTime columns), and
+     * plain dates (start of day).
+     */
     private LocalDateTime parseDateTime(String value, String field) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(field + " is required");
         }
+        String trimmed = value.trim();
         try {
-            return LocalDateTime.parse(value.trim(), DateTimeFormatter.ISO_LOCAL_DATE_TIME);
-        } catch (DateTimeParseException e) {
-            try {
-                return LocalDate.parse(value.trim()).atStartOfDay();
-            } catch (DateTimeParseException ignored) {
-                throw new IllegalArgumentException(field + " must be an ISO datetime (yyyy-MM-ddTHH:mm)");
-            }
+            return LocalDateTime.parse(trimmed, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        } catch (DateTimeParseException ignored) {
+            // fall through to offset / date formats
+        }
+        try {
+            return OffsetDateTime.parse(trimmed, DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                    .atZoneSameInstant(APP_ZONE)
+                    .toLocalDateTime();
+        } catch (DateTimeParseException ignored) {
+            // fall through to date-only format
+        }
+        try {
+            return LocalDate.parse(trimmed).atStartOfDay();
+        } catch (DateTimeParseException ignored) {
+            throw new IllegalArgumentException(field + " must be an ISO datetime (yyyy-MM-ddTHH:mm)");
         }
     }
 
