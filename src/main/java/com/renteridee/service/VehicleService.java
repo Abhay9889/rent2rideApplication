@@ -87,7 +87,10 @@ public class VehicleService {
                 v.getStockCount() != null ? v.getStockCount() : 1,
                 v.getLocation() != null ? v.getLocation() : "LPU",
                 isBookable(v),
-                colors
+                colors,
+                v.getDescription(),
+                v.getFuelType(),
+                v.getMileage()
         );
     }
 
@@ -117,7 +120,10 @@ public class VehicleService {
                 colors,
                 v.getBrand() != null ? v.getBrand().getTagline() : null,
                 v.getBrand() != null ? v.getBrand().getBrandColor() : null,
-                v.getBrand() != null ? v.getBrand().getDefaultCoupon() : null
+                v.getBrand() != null ? v.getBrand().getDefaultCoupon() : null,
+                v.getDescription(),
+                v.getFuelType(),
+                v.getMileage()
         );
     }
 }
