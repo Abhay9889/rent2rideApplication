@@ -40,6 +40,17 @@ public class Vehicle {
 
     private Integer seats;
 
+    /** Owner-written listing description / specifications. */
+    @Column(columnDefinition = "TEXT")
+    private String description;
+
+    /** Petrol / Diesel / Electric / CNG (free text, owner-provided). */
+    @Column(name = "fuel_type")
+    private String fuelType;
+
+    /** Owner-reported mileage, e.g. "35 kmpl". */
+    private String mileage;
+
     private BigDecimal pricePerDay;
 
     private BigDecimal pricePerHour;
@@ -48,7 +59,7 @@ public class Vehicle {
 
     private Boolean isAvailable;
 
-    /** Fleet owner contact email (must exist in owner_emails registry to manage this vehicle). */
+    /** Fleet owner email — the logged-in user who listed the vehicle (no registry required). */
     @Column(name = "owner_email")
     private String ownerEmail;
 
