@@ -12,4 +12,5 @@ import java.util.Optional;
 public interface BrandRepository extends JpaRepository<Brand, String> {
     List<Brand> findByType(VehicleType type);
     Optional<Brand> findByName(String name);
+    Optional<Brand> findByNameIgnoreCase(String name);
 }
