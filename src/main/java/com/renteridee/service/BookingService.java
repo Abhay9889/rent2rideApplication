@@ -57,7 +57,8 @@ public class BookingService {
 
     /**
      * Rejects bookings for vehicles the owner marked unavailable / out of stock,
-     * or whose requested window overlaps an owner-defined unavailability window.
+     * whose requested window overlaps an owner-defined unavailability window,
+     * or where every unit is already held by an overlapping booking.
      */
     private void validateVehicleBookable(Vehicle vehicle, LocalDate startDate, LocalDate endDate, boolean isHourly) {
         if (Boolean.FALSE.equals(vehicle.getIsAvailable())) {
@@ -67,6 +68,21 @@ public class BookingService {
         int stock = vehicle.getStockCount() != null ? vehicle.getStockCount() : 1;
         if (stock <= 0) {
             throw new IllegalArgumentException(vehicle.getModel() + " is out of stock right now.");
+        }
+
+        // Stock gate: unpaid/confirmed/active bookings each hold one unit for their
+        // whole date window (day granularity, matching the DATE booking columns).
+        LocalDate stockWindowStart = startDate != null ? startDate : LocalDate.now();
+        LocalDate stockWindowEnd = !isHourly && endDate != null && endDate.isAfter(stockWindowStart)
+                ? endDate
+                : stockWindowStart.plusDays(1);
+        long heldUnits = bookingRepository.countOverlappingBookings(
+                vehicle.getId(),
+                List.of(BookingStatus.PENDING_PAYMENT, BookingStatus.CONFIRMED, BookingStatus.ACTIVE),
+                stockWindowStart, stockWindowEnd);
+        if (heldUnits >= stock) {
+            throw new IllegalArgumentException(
+                    vehicle.getModel() + " is fully booked for the selected dates. Please choose different dates or another ride.");
         }
 
         LocalDateTime windowStart = startDate != null ? startDate.atStartOfDay() : LocalDate.now().atStartOfDay();
@@ -183,7 +199,11 @@ public class BookingService {
         }
         
         boolean isHourly = "HOURLY".equalsIgnoreCase(req.rentalType()) && req.durationHours() != null && req.durationHours() > 0;
-        
+
+        // Availability gate: owner-flagged unavailable / out-of-stock / blacked-out
+        // vehicles cannot be booked through this path either.
+        validateVehicleBookable(vehicle, req.startDate(), req.endDate(), isHourly);
+
         BigDecimal baseTariff;
         BigDecimal helmetRsaFee;
         int durationDays;
