@@ -7,7 +7,6 @@ WORKDIR /app
 COPY pom.xml .
 
 # 2. Download dependencies and plugins with exponential backoff
-# This waits 30s, 60s, 90s, etc., giving Maven Central time to reset the rate limit
 RUN for i in 1 2 3 4 5; do \
       echo "Attempt $i: Downloading dependencies and plugins..."; \
       if mvn -B dependency:go-offline dependency:resolve-plugins; then \
@@ -20,26 +19,27 @@ RUN for i in 1 2 3 4 5; do \
       fi; \
     done
 
-# 3. Copy source code (changes here won't invalidate the dependency cache above)
+# 3. Copy source code
 COPY src ./src
 
-# 4. Build the application (with a lightweight retry just in case)
+# 4. Build the application with PROPER failure handling
 RUN for i in 1 2 3; do \
-      if mvn -B package -DskipTests; then \
+      if mvn -B clean package -DskipTests; then \
         echo "Build successful."; \
-        break; \
+        exit 0; \
       else \
         echo "Build attempt $i failed, retrying in 30s..."; \
         sleep 30; \
       fi; \
-    done
+    done; \
+    echo "Build failed after 3 attempts. Halting deployment."; \
+    exit 1
 
 # Stage 2: Runtime
 FROM eclipse-temurin:17-jre
 
 WORKDIR /app
 
-# Copy the built jar from the build stage
 COPY --from=build /app/target/*.jar app.jar
 
 EXPOSE 8080
