@@ -48,21 +48,26 @@ public class VehicleControllerTest {
                 .build();
 
         vehicleId = UUID.randomUUID();
+        
+        // FIXED: Added 3 trailing null String arguments to match the 21-parameter record
         sampleResponse = new VehicleResponse(
                 vehicleId, "honda", "Honda", "https://cdn.renteridee.com/honda.png",
                 "H'ness CB350 RS", "BIKE", "CRUISER", "348 cc", "Manual", 2,
                 new BigDecimal("1499.00"), new BigDecimal("250.00"),
                 "https://cdn.renteridee.com/bike.png", true, 1, "LPU", true,
-                List.of(new ColorSwatch("Precious Red Metallic", "#8B0000"))
+                List.of(new ColorSwatch("Precious Red Metallic", "#8B0000")),
+                null, null, null // <-- ADDED THESE 3
         );
 
+        // FIXED: Added 3 trailing null String arguments to match the 24-parameter record
         sampleDetail = new VehicleDetailResponse(
                 vehicleId, "honda", "Honda", "https://cdn.renteridee.com/honda.png",
                 "H'ness CB350 RS", "BIKE", "CRUISER", "348 cc", "Manual", 2,
                 new BigDecimal("1499.00"), new BigDecimal("250.00"),
                 "https://cdn.renteridee.com/bike.png", true, 1, "LPU", true,
                 List.of(new ColorSwatch("Precious Red Metallic", "#8B0000")),
-                "The Power of Dreams", "#E40521", "HONDARIDE"
+                "The Power of Dreams", "#E40521", "HONDARIDE",
+                null, null, null // <-- ADDED THESE 3
         );
     }
 
