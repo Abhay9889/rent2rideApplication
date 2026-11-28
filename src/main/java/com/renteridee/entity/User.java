@@ -53,10 +53,10 @@ public class User {
     @Past(message = "Date of birth must be in the past")
     private LocalDate dob;
 
-    @NotBlank(message = "City hub is required")
+    //@NotBlank(message = "City hub is required")
     private String cityHub;
 
-    @NotBlank(message = "Address is required")
+    //@NotBlank(message = "Address is required")
     @Size(max = 500, message = "Address cannot exceed 500 characters")
     @Column(columnDefinition = "TEXT")
     private String address;
