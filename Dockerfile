@@ -1,47 +1,39 @@
-# Stage 1: Build application
-FROM maven:3.9.9-eclipse-temurin-17 AS build
+# syntax=docker/dockerfile:1.7
 
+# Stage 1: Build
+FROM maven:3.9.9-eclipse-temurin-17 AS build
 WORKDIR /app
 
-# 1. Copy only pom.xml first to leverage Docker layer caching
+# Use Google's mirror of Maven Central to avoid 429s
+RUN mkdir -p /root/.m2 && cat > /root/.m2/settings.xml <<'EOF'
+<settings>
+  <mirrors>
+    <mirror>
+      <id>google-maven-central</id>
+      <name>Google Maven Central mirror</name>
+      <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+      <mirrorOf>central,maven-central</mirrorOf>
+    </mirror>
+  </mirrors>
+</settings>
+EOF
+
+ENV MAVEN_OPTS="-Dmaven.wagon.http.retryHandler.count=5 \
+ -Dmaven.wagon.httpconnectionManager.ttlSeconds=25"
+
+# Dependencies layer (cached unless pom.xml changes)
 COPY pom.xml .
+RUN --mount=type=cache,target=/root/.m2/repository \
+    mvn -B dependency:go-offline
 
-# 2. Download dependencies and plugins with exponential backoff
-RUN for i in 1 2 3 4 5; do \
-      echo "Attempt $i: Downloading dependencies and plugins..."; \
-      if mvn -B dependency:go-offline dependency:resolve-plugins; then \
-        echo "Dependencies downloaded successfully."; \
-        break; \
-      else \
-        WAIT_TIME=$((i * 30)); \
-        echo "Attempt $i failed. Waiting $WAIT_TIME seconds before retry..."; \
-        sleep $WAIT_TIME; \
-      fi; \
-    done
-
-# 3. Copy source code
+# Build
 COPY src ./src
-
-# 4. Build the application with PROPER failure handling
-RUN for i in 1 2 3; do \
-      if mvn -B clean package -DskipTests; then \
-        echo "Build successful."; \
-        exit 0; \
-      else \
-        echo "Build attempt $i failed, retrying in 30s..."; \
-        sleep 30; \
-      fi; \
-    done; \
-    echo "Build failed after 3 attempts. Halting deployment."; \
-    exit 1
+RUN --mount=type=cache,target=/root/.m2/repository \
+    mvn -B clean package -DskipTests
 
 # Stage 2: Runtime
 FROM eclipse-temurin:17-jre
-
 WORKDIR /app
-
 COPY --from=build /app/target/*.jar app.jar
-
 EXPOSE 8080
-
 ENTRYPOINT ["java", "-jar", "app.jar"]
