@@ -15,5 +15,6 @@ public record DirectBookingRequest(
     String customerPhone,
     String customerLicense,
     String couponCode,
+    String deliveryMode,
     String idempotencyKey
 ) {}

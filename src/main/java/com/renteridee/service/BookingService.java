@@ -389,7 +389,15 @@ public class BookingService {
         booking.setStartDate(startDate);
         booking.setEndDate(endDate);
         booking.setDurationDays(durationDays);
-        booking.setDeliveryMode(DeliveryMode.HUB_PICKUP);
+        DeliveryMode directDeliveryMode = DeliveryMode.HUB_PICKUP;
+        if (req.deliveryMode() != null && !req.deliveryMode().isBlank()) {
+            try {
+                directDeliveryMode = DeliveryMode.valueOf(req.deliveryMode().toUpperCase());
+            } catch (IllegalArgumentException ignored) {
+                directDeliveryMode = DeliveryMode.HUB_PICKUP;
+            }
+        }
+        booking.setDeliveryMode(directDeliveryMode);
         booking.setBaseTariff(baseTariff);
         booking.setHelmetRsaFee(helmetRsaFee);
         booking.setDiscountAmount(discountAmount);
