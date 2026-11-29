@@ -9,11 +9,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
 /**
@@ -49,59 +47,19 @@ public class SocialIdentityVerifier {
         };
     }
 
-    /** Verifies a Google identity from either an access token (web) or an ID token (native Android). */
-    private SocialUser verifyGoogle(String token) {
-        JsonNode body;
-        boolean verified;
-        if (token.contains(".")) {
-            // Native Google Sign-In returns an ID token (JWT). Verify it with Google's tokeninfo endpoint.
-            body = callTokenInfo(token);
-            String aud = body.path("aud").asText("");
-            if (StringUtils.hasText(aud) && !aud.equals("1062293385343-h9ic7rffcgilrfs314el89vv9cdqpuin.apps.googleusercontent.com")) {
-                throw new BadCredentialsException("Google sign-in could not be verified — audience mismatch.");
-            }
-            verified = "true".equalsIgnoreCase(body.path("email_verified").asText(""))
-                    || body.path("email_verified").asBoolean(false);
-        } else {
-            body = callBearer("https://openidconnect.googleapis.com/v1/userinfo", token, "Google");
-            verified = body.path("email_verified").asBoolean(false);
-        }
-
+    /** Exchanges a Google access token for the verified profile via the OIDC userinfo endpoint. */
+    private SocialUser verifyGoogle(String accessToken) {
+        JsonNode body = callBearer("https://openidconnect.googleapis.com/v1/userinfo", accessToken, "Google");
         String email = body.path("email").asText("");
         if (!StringUtils.hasText(email)) {
             throw new BadCredentialsException("Google account did not share an email address.");
         }
-        if (verified) {
+        if (body.path("email_verified").asBoolean(false)) {
             return new SocialUser("google", body.path("sub").asText(""), email,
                     body.path("name").asText(null), body.path("picture").asText(null));
         }
         // Unverified Google emails must not become accounts
         throw new BadCredentialsException("Your Google account email is not verified yet.");
-    }
-
-    /** Verifies a Google ID token via Google's tokeninfo endpoint. */
-    private JsonNode callTokenInfo(String idToken) {
-        try {
-            String url = "https://oauth2.googleapis.com/tokeninfo?id_token="
-                    + URLEncoder.encode(idToken, StandardCharsets.UTF_8);
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .header("Accept", "application/json")
-                    .timeout(Duration.ofSeconds(15))
-                    .GET()
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200) {
-                log.info("Google tokeninfo returned HTTP {}", response.statusCode());
-                throw new BadCredentialsException("Google sign-in could not be verified — the session expired, please try again.");
-            }
-            return objectMapper.readTree(response.body());
-        } catch (BadCredentialsException e) {
-            throw e;
-        } catch (Exception e) {
-            log.error("Failed to verify Google ID token", e);
-            throw new BadCredentialsException("Google sign-in is temporarily unavailable, please try again.");
-        }
     }
 
     /** Exchanges a GitHub access token for the verified profile via the GitHub API. */
